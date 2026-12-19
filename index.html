@@ -105,10 +105,10 @@ async function pobierzListeGUGiK(usluga, lista1992) {
 
     if (!text || text.includes('<')) {
         // Używamy corsproxy.io z krótszą listą 25 punktów
-        const proxyUrl = 'https://' + 'api.allorigins.' + 'win/get?url=' + encodeURIComponent(targetUrl);
+        const proxyUrl = 'https://' + 'gugik-proxy.boguslaw-gutomski.workers.' + 'dev/?url=' + encodeURIComponent(targetUrl);
         const proxyRes = await fetch(proxyUrl);
         if (!proxyRes.ok) throw new Error(`Proxy GUGiK HTTP ${proxyRes.status}`);
-        const j = await proxyRes.json(); text = j.contents || "";
+        text = await proxyRes.text();
     }
 
     const linie = text.trim().split(/[,\r\n]+/).filter(l => l.trim().length > 0);
@@ -143,7 +143,7 @@ async function generuj() {
             throw new Error("Niepoprawny format współrzędnych. Użyj: 53.7385, 20.4735");
         }
 
-        const N = 25; // 25 punktów w jednym zapytaniu
+        const N = 65; // 25 punktów w jednym zapytaniu
         const punkty = [];
         for (let i = 0; i < N; i++) {
             const t = i / (N - 1);
