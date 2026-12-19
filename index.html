@@ -158,10 +158,10 @@ async function generuj() {
         const minLat = Math.min(latA, latB) - 0.005, maxLat = Math.max(latA, latB) + 0.005;
         const minLon = Math.min(lonA, lonB) - 0.005, maxLon = Math.max(lonA, lonB) + 0.005;
         const query = `[out:json][timeout:25];(
-            way["landuse"~"forest|meadow|grass|recreation_ground"](${minLat},${minLon},${maxLat},${maxLon});
-            way["natural"~"wood|scrub|heath|grassland"](${minLat},${minLon},${maxLat},${maxLon});
-            way["leisure"~"park|nature_reserve"](${minLat},${minLon},${maxLat},${maxLon});
-            way["building"](${minLat},${minLon},${maxLat},${maxLon});
+            nwr["landuse"~"forest|meadow|grass|recreation_ground"](${minLat},${minLon},${maxLat},${maxLon});
+            nwr["natural"~"wood|scrub|heath|grassland"](${minLat},${minLon},${maxLat},${maxLon});
+            nwr["leisure"~"park|nature_reserve"](${minLat},${minLon},${maxLat},${maxLon});
+            nwr["building"](${minLat},${minLon},${maxLat},${maxLon});
         );out geom;`;
 
         const osmUrl = 'https://' + 'overpass-api.' + 'de/api/interpreter';
@@ -180,11 +180,20 @@ async function generuj() {
         const wielokatyBudynkow = [];
 
         for (const el of (osmRes.elements || [])) {
-            if (!el.geometry || el.geometry.length < 3) continue;
-            if (el.tags && el.tags.building) {
-                wielokatyBudynkow.push(el.geometry);
-            } else {
-                wielokatyZieleni.push(el.geometry);
+            const geoms = [];
+            if (el.geometry && el.geometry.length > 2) geoms.push(el.geometry);
+            if (el.members) {
+                for (const m of el.members) {
+                    if (m.role === "outer" && m.geometry && m.geometry.length > 2) geoms.push(m.geometry);
+                }
+            }
+            for (const g of geoms) {
+                if (el.tags && el.tags.building) {
+                    const h = parseFloat(el.tags.height) || (parseInt(el.tags["building:levels"]) * 3.2) || 9;
+                    wielokatyBudynkow.push({ g, h });
+                } else {
+                    wielokatyZieleni.push(g);
+                }
             }
         }
 
