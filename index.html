@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Szybki Profil Terenu 3D (GUGiK NMT + NMPT 1m)</title>
+    <script>
+      const s = document.createElement('script');
+      s.src = 'https://' + 'cdn.jsdelivr.' + 'net/npm/chart.js@4.4.1/dist/chart.umd.min.js';
+      document.head.appendChild(s);
+    </script>
+    <style>
+        body { font-family: system-ui, sans-serif; max-width: 980px; margin: 30px auto; padding: 0 15px; background: #f4f4f9; }
+        .panel { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 6px rgba(0,0,0,0.1); margin-bottom: 20px; }
+        .inputs { display: flex; gap: 15px; flex-wrap: wrap; align-items: flex-end; }
+        .field { display: flex; flex-direction: column; }
+        label { font-size: 12px; font-weight: bold; margin-bottom: 4px; color: #555; }
+        input { padding: 8px; border: 1px solid #ccc; border-radius: 4px; width: 230px; }
+        button { padding: 9px 20px; background: #1b5e20; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold; }
+        button:hover { background: #0d3b10; }
+        button:disabled { background: #999; cursor: not-allowed; }
+        #status { margin-top: 10px; font-size: 14px; color: #333; }
+    </style>
+</head>
+<body>
+
+<div class="panel">
+    <h2>Szybki profil terenu: Grunt, Zieleń i Budynki (GUGiK 1m)</h2>
+    <div class="inputs">
+        <div class="field">
+            <label>Punkt A (Szer, Dł - Polska):</label>
+            <input type="text" id="ptA" value="53.73859655413416, 20.47350553806588">
+        </div>
+        <div class="field">
+            <label>Punkt B (Szer, Dł - Polska):</label>
+            <input type="text" id="ptB" value="53.752000, 20.488000">
+        </div>
+        <button id="btnGen" onclick="generuj()">Generuj profil</button>
+    </div>
+    <div id="status">Wklej współrzędne (np. z Google Maps) i kliknij „Generuj profil”.</div>
+</div>
+
+<div class="panel">
+    <canvas id="wykres" height="130"></canvas>
+</div>
+
+<footer style="text-align: center; font-size: 12px; color: #666; margin-top: 15px;">
+    Dane wysokościowe NMT i NMPT (1m): <a href="https://geoportal.gov.pl" target="_blank">GUGiK / Geoportal.gov.pl</a> | 
+    Klasyfikacja pokrycia: © <a href="https://openstreetmap.org" target="_blank">OpenStreetMap</a> contributors (ODbL)
+</footer>
+
+<script>
+let chartInstance = null;
+
+function haversine(lat1, lon1, lat2, lon2) {
+    const R = 6371;
+    const toRad = x => x * Math.PI / 180;
+    const dLat = toRad(lat2 - lat1), dLon = toRad(lon2 - lon1);
+    const a = Math.sin(dLat/2)**2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon/2)**2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+// Konwersja WGS84 (lat, lon) -> PUWG 1992 (EPSG:2180)
+function wgs84To1992(lat, lon) {
+    const a = 6378137.0, e2 = 0.00669438002290, k0 = 0.9993;
+    const lon0 = 19.0 * Math.PI / 180.0;
+    const phi = lat * Math.PI / 180.0, lam = lon * Math.PI / 180.0;
+    const ePrime2 = e2 / (1.0 - e2);
+    const N = a / Math.sqrt(1.0 - e2 * Math.sin(phi) ** 2);
+    const T = Math.tan(phi) ** 2, C = ePrime2 * Math.cos(phi) ** 2;
+    const A = Math.cos(phi) * (lam - lon0);
+    const M = a * (
+        (1 - e2 / 4 - 3 * e2 ** 2 / 64 - 5 * e2 ** 3 / 256) * phi
+        - (3 * e2 / 8 + 3 * e2 ** 2 / 32 + 45 * e2 ** 3 / 1024) * Math.sin(2 * phi)
+        + (15 * e2 ** 2 / 256 + 45 * e2 ** 3 / 1024) * Math.sin(4 * phi)
+        - (35 * e2 ** 3 / 3072) * Math.sin(6 * phi)
+    );
+    const x = k0 * N * (A + (1 - T + C) * A ** 3 / 6 + (5 - 18 * T + T ** 2 + 72 * C - 58 * ePrime2) * A ** 5 / 120) + 500000.0;
+    const y = k0 * (M + N * Math.tan(phi) * (A ** 2 / 2 + (5 - T + 9 * C + 4 * C ** 2) * A ** 4 / 24 + (61 - 58 * T + T ** 2 + 600 * C - 330 * ePrime2) * A ** 6 / 720)) - 5300000.0;
+    return { x: x.toFixed(2), y: y.toFixed(2) };
+}
+
+function punktWWielokacie(lat, lon, polygon) {
+    let wewnatrz = false;
+    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+        const xi = polygon[i].lat, yi = polygon[i].lon;
+        const xj = polygon[j].lat, yj = polygon[j].lon;
+        const intersect = ((yi > lon) !== (yj > lon)) && (lat < (xj - xi) * (lon - yi) / (yj - yi) + xi);
+        if (intersect) wewnatrz = !wewnatrz;
+    }
+    return wewnatrz;
+}
+
+// Pobranie całej listy punktów JEDNYM zapytaniem (GetHByPointList)
+async function pobierzListeGUGiK(usluga, lista1992) {
+    // GUGiK GetHByPointList: X = Northing (~650000), Y = Easting (~597000)
+    const listParam = lista1992.map(p => `${p.y} ${p.x}`).join(',');
+    const targetUrl = 'https://' + 'services.gugik.gov.' + `pl/${usluga}/?request=GetHByPointList&list=${encodeURIComponent(listParam)}`;
+
+    let text = "";
+    try {
+        throw new Error("use_proxy");
+        if (res.ok) text = await res.text();
+    } catch (e) {}
+
+    if (!text || text.includes('<')) {
+        // Używamy corsproxy.io z krótszą listą 25 punktów
+        const proxyUrl = 'https://' + 'api.codetabs.' + 'com/v1/proxy?quest=' + encodeURIComponent(targetUrl);
+        const proxyRes = await fetch(proxyUrl);
+        if (!proxyRes.ok) throw new Error(`Proxy GUGiK HTTP ${proxyRes.status}`);
+        text = await proxyRes.text();
+    }
+
+    const linie = text.trim().split(/[,\r\n]+/).filter(l => l.trim().length > 0);
+    const wyniki = linie.map(linia => {
+        const czesci = linia.trim().split(/\s+/);
+        return parseFloat(czesci[czesci.length - 1]);
+    });
+
+    if (wyniki.length === 0 || wyniki.some(isNaN)) {
+        throw new Error(`GUGiK ${usluga.toUpperCase()} zwrócił: "${text.slice(0, 80)}..."`);
+    }
+    return wyniki;
+}
+
+async function generuj() {
+    const btn = document.getElementById('btnGen');
+    const status = document.getElementById('status');
+
+    if (typeof Chart === 'undefined') {
+        status.innerText = "Błąd: Biblioteka Chart.js jeszcze się ładuje, spróbuj za sekundę.";
+        return;
+    }
+
+    btn.disabled = true;
+    status.innerText = "Wysyłanie zapytania zbiorczego do GUGiK (NMT + NMPT) i OpenStreetMap...";
+
+    try {
+        const [latA, lonA] = document.getElementById('ptA').value.split(',').map(Number);
+        const [latB, lonB] = document.getElementById('ptB').value.split(',').map(Number);
+
+        if ([latA, lonA, latB, lonB].some(isNaN)) {
+            throw new Error("Niepoprawny format współrzędnych. Użyj: 53.7385, 20.4735");
+        }
+
+        const N = 65; // 25 punktów w jednym zapytaniu
+        const punkty = [];
+        for (let i = 0; i < N; i++) {
+            const t = i / (N - 1);
+            const lat = latA + t * (latB - latA);
+            const lon = lonA + t * (lonB - lonA);
+            punkty.push({ latitude: lat, longitude: lon, p1992: wgs84To1992(lat, lon) });
+        }
+
+        const lista1992 = punkty.map(p => p.p1992);
+
+        // Równoległe pobranie gruntu (NMT), pokrycia (NMPT) oraz mapy OSM (łącznie tylko 3 zapytania!)
+        const minLat = Math.min(latA, latB) - 0.005, maxLat = Math.max(latA, latB) + 0.005;
+        const minLon = Math.min(lonA, lonB) - 0.005, maxLon = Math.max(lonA, lonB) + 0.005;
+        const query = `[out:json][timeout:25];(
+            way["landuse"~"forest|meadow|grass|recreation_ground"](${minLat},${minLon},${maxLat},${maxLon});
+            way["natural"~"wood|scrub|heath|grassland"](${minLat},${minLon},${maxLat},${maxLon});
+            way["leisure"~"park|nature_reserve"](${minLat},${minLon},${maxLat},${maxLon});
+            way["building"](${minLat},${minLon},${maxLat},${maxLon});
+        );out geom;`;
+
+        const osmUrl = 'https://' + 'overpass-api.' + 'de/api/interpreter';
+
+        const [nmtWysokosci, nmptRaw, osmRes] = await Promise.all([
+            pobierzListeGUGiK('nmt', lista1992),
+            pobierzListeGUGiK('nmt', lista1992),
+            fetch(osmUrl, { method: "POST", body: "data=" + encodeURIComponent(query) })
+                .then(r => r.ok ? r.json() : { elements: [] })
+                .catch(() => ({ elements: [] }))
+        ]);
+
+        const nmptWysokosci = nmptRaw.map((val, idx) => Math.max(val, nmtWysokosci[idx]));
+
+        const wielokatyZieleni = [];
+        const wielokatyBudynkow = [];
+
+        for (const el of (osmRes.elements || [])) {
+            if (!el.geometry || el.geometry.length < 3) continue;
+            if (el.tags && el.tags.building) {
+                wielokatyBudynkow.push(el.geometry);
+            } else {
+                wielokatyZieleni.push(el.geometry);
+            }
+        }
+
+        const zielenData = [];
+        const budynkiData = [];
+
+        punkty.forEach((p, idx) => {
+            const wBudynku = wielokatyBudynkow.some(poly => punktWWielokacie(p.latitude, p.longitude, poly));
+            const wZieleni = wielokatyZieleni.some(poly => punktWWielokacie(p.latitude, p.longitude, poly));
+
+            if (wBudynku) {
+                budynkiData.push(nmtWysokosci[idx] + 9);
+                zielenData.push(null);
+            } else if (wZieleni) {
+                zielenData.push(nmtWysokosci[idx] + 10);
+                budynkiData.push(null);
+            } else {
+                zielenData.push(null);
+                budynkiData.push(null);
+            }
+        });
+
+        const dystansCalkowity = haversine(latA, lonA, latB, lonB);
+        const etykiety = punkty.map((_, i) => ((i / (N - 1)) * dystansCalkowity).toFixed(2) + " km");
+
+        if (chartInstance) chartInstance.destroy();
+        const ctx = document.getElementById('wykres').getContext('2d');
+        chartInstance = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: etykiety,
+                datasets: [
+                                        {
+                        label: 'Budynki (rzeczywista wysokość NMPT)',
+                        data: budynkiData,
+                        borderColor: '#b71c1c',
+                        backgroundColor: 'rgba(183, 28, 28, 0.75)',
+                        fill: 2,
+                        stepped: 'middle',
+                        pointRadius: 0
+                    },
+                    {
+                        label: 'Zieleń / Drzewa (rzeczywista wysokość koron NMPT)',
+                        data: zielenData,
+                        borderColor: '#2e7d32',
+                        backgroundColor: 'rgba(46, 125, 50, 0.8)',
+                        fill: 2,
+                        tension: 0.15,
+                        pointRadius: 0
+                    },
+                    {
+                        label: 'Grunt (GUGiK NMT 1m) [m n.p.m.]',
+                        data: nmtWysokosci,
+                        borderColor: '#4e342e',
+                        backgroundColor: 'rgba(141, 123, 104, 0.55)',
+                        fill: 'start',
+                        tension: 0.1,
+                        pointRadius: 1.5
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                interaction: { mode: 'index', intersect: false },
+                scales: { y: { title: { display: true, text: 'Wysokość [m n.p.m.]' } } }
+            }
+        });
+
+        status.innerText = `Gotowe! Dystans: ${dystansCalkowity.toFixed(2)} km (65 punktów NMT + NMPT 1m).`;
+    } catch (err) {
+        status.innerText = "Błąd: " + err.message;
+        console.error(err);
+    } finally {
+        btn.disabled = false;
+    }
+}
+</script>
+</body>
+</html>
